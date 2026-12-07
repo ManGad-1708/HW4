@@ -7,3 +7,4 @@ backup_notext/
 check_tables.py
 __pycache__/
 .venv/
+*.log

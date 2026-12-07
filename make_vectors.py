@@ -15,8 +15,10 @@ Recipe (details in design.md):
      stock value = 0.3 for listings since July 2025, 0 for established stocks.
   4. Cold-start stocks (2026 listings, and listings no investor held) get their 15 taste factors from a
      ridge regression of warm stocks' factors on SEC industry codes (broad sector, SIC 2/3/4-digit), a
-     new-listing flag; their appetite coordinate is 0.3. (An optional filing-text feature exists in the code
-     but is switched off, PARAMS["text_w"] = 0, and external.parquet holds no text, so it is unused.)
+     new-listing flag and filing text: the first 8 whitened principal components of each company's
+     bge-base-en-v1.5 embedding (stored in external.parquet by fetch_text.py; prospectus summary filed before
+     the listing date for IPOs, Item 1 of the last 10-K/20-F filed before 2025-06-30 for established stocks;
+     company name and ticker masked). Their appetite coordinate is 0.3.
 """
 import os
 import sys
@@ -29,7 +31,7 @@ DECISION_DATE = "2026-03-02"
 K = 16
 PARAMS = dict(quarters_back=2, decay=0.5, reg=0.1, conf=5.0, iters=15, seed=0,
               app_beta=0.5, app_prior=0.5, tilt=0.5, sig_ipo=0.3, sig_est=0.0, lam=1.0,
-              text_w=0.0, text_dims=16)   # text_w > 0 uses filing-text embeddings if external.parquet has them
+              text_w=1.0, text_dims=8)    # filing-text embeddings (PCA, 8 components) as cold-start features
 
 
 # ----------------------------------------------------------------------------- data
@@ -69,7 +71,8 @@ def broad_sector(sic):
 
 
 def text_features(c, dims):
-    """PCA of the filing-text embeddings (fitted on all 197 pre-cutoff texts; unsupervised), whitened.
+    """PCA of the filing-text embeddings of the stocks in `c` (unsupervised; in the final build all 197 texts,
+    in a backtest only the stocks known at its decision date), whitened.
     Companies without text get zeros plus a 'no_text' indicator."""
     have = c["emb"].apply(lambda e: e is not None and not (isinstance(e, float) and np.isnan(e)))
     E = np.vstack([np.asarray(e, float) for e in c.loc[have, "emb"]])
@@ -157,8 +160,9 @@ def build(h, c, m, D, stock_ids, p=PARAMS):
         z = (z - z.mean()) / z.std()
     M = np.hstack([Mu, p["app_beta"] * z[:, None]])
 
-    # cold start: ridge from industry codes to taste factors
-    F = stock_features(c, p.get("text_w", 0.0), p.get("text_dims", 16))
+    # cold start: ridge from industry codes (and filing text) to taste factors; features, including the text PCA,
+    # are fitted only on the stocks in this build, i.e. the information available at decision date D
+    F = stock_features(c.loc[list(stock_ids)], p.get("text_w", 0.0), p.get("text_dims", 16))
     Fw, Fc = F.loc[warm].values, F.loc[cold].values
     W = np.linalg.solve(Fw.T @ Fw + p["lam"] * np.eye(Fw.shape[1]), Fw.T @ Su)
     Sc = Fc @ W
@@ -175,7 +179,7 @@ def write(df, path, id_col):
     out = df.copy()
     out.columns = [f"d{j}" for j in range(1, K + 1)]
     out.index.name = id_col
-    out.round(8).to_csv(path, float_format="%.8f")
+    out.round(8).to_csv(path, float_format="%.8f", lineterminator="\n")
 
 
 def main(data_dir=os.path.join(HERE, "data"), out_dir=HERE):
