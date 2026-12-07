@@ -1,0 +1,9 @@
+data/
+text_cache/
+optional/
+course/
+moodle/
+backup_notext/
+check_tables.py
+__pycache__/
+.venv/
